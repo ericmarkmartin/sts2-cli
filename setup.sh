@@ -9,7 +9,7 @@
 #   ./setup.sh                    # Auto-detect Steam path
 #   ./setup.sh /path/to/game      # Manual game directory
 
-set -e
+set -euo pipefail
 
 # ── Locate game directory ──
 

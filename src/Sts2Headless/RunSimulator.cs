@@ -517,7 +517,7 @@ public class RunSimulator
             Log($"RunState created, players={_runState.Players?.Count}");
 
             var netService = new NetSingleplayerGameService();
-            RunManager.Instance.SetUpSavedSinglePlayer(_runState, save);
+            RunManager.Instance.SetUpSavedSingleplayer(_runState, save);
             LocalContext.NetId = netService.NetId;
 
             CombatManager.Instance.TurnStarted += _ => _turnStarted.Set();
@@ -3073,6 +3073,24 @@ public class RunSimulator
         _modelDbInitialized = true;
 
         TestMode.IsOn = true;
+
+        // A standalone process deliberately loads no mods, but current game
+        // builds require ModManager to have reached a terminal state before
+        // RunState creation queries ReflectionHelper.ModTypes.
+        try
+        {
+            var managerType = typeof(MegaCrit.Sts2.Core.Modding.ModManager);
+            var stateType = typeof(MegaCrit.Sts2.Core.Modding.ModManagerState);
+            var skipped = Enum.Parse(stateType, "Skipped");
+            var stateField = managerType.GetField(
+                "<State>k__BackingField",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            stateField?.SetValue(null, skipped);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[WARN] ModManager terminal state: {ex.Message}");
+        }
 
         // Install inline sync context on main thread
         SynchronizationContext.SetSynchronizationContext(_syncCtx);
