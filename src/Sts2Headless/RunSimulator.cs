@@ -228,6 +228,11 @@ public class RunSimulator
     // Pending bundle selection (Scroll Boxes: pick 1 of N packs)
     private IReadOnlyList<IReadOnlyList<CardModel>>? _pendingBundles;
     private TaskCompletionSource<IEnumerable<CardModel>>? _pendingBundleTcs;
+    // Background interaction currently suspended on a headless choice. Keep the
+    // original task so resolving the choice resumes the same engine operation
+    // instead of accidentally invoking the event/shop/rest option again.
+    private Task? _pendingInteractionTask;
+    private string? _pendingInteractionDescription;
 
     public Dictionary<string, object?> StartRun(string character, int ascension = 0, string? seed = null, string lang = "en")
     {
@@ -1213,6 +1218,7 @@ public class RunSimulator
             var idx = Convert.ToInt32(args["card_index"]);
             Log($"Resolving event card reward: index {idx}");
             _cardSelector.ResolveReward(idx);
+            CompletePendingInteraction();
             Thread.Sleep(50);
             _syncCtx.Pump();
             WaitForActionExecutor();
@@ -1254,6 +1260,7 @@ public class RunSimulator
         {
             Log("Skipping event card reward");
             _cardSelector.SkipReward();
+            CompletePendingInteraction();
             Thread.Sleep(50);
             _syncCtx.Pump();
             WaitForActionExecutor();
@@ -1330,6 +1337,7 @@ public class RunSimulator
             if (_cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null)
             {
                 Log($"Buy relic {entry.Model.GetType().Name}: yielded for pending selection");
+                TrackPendingInteraction(task, $"buy relic {entry.Model.Id}");
                 return DetectDecisionPoint();
             }
             if (!task.IsCompleted) task.Wait(2000);
@@ -1393,6 +1401,7 @@ public class RunSimulator
             }
             if (_cardSelector.HasPending)
             {
+                TrackPendingInteraction(task, "shop card removal");
                 WaitForActionExecutor();
                 return DetectDecisionPoint();
             }
@@ -1423,6 +1432,7 @@ public class RunSimulator
         var selected = (idx >= 0 && idx < bundles.Count) ? bundles[idx] : bundles[0];
         tcs.TrySetResult(selected);
 
+        CompletePendingInteraction();
         _syncCtx.Pump();
         WaitForActionExecutor();
         return DetectDecisionPoint();
@@ -1443,6 +1453,7 @@ public class RunSimulator
 
         Log($"Card selection: indices [{string.Join(",", indices)}]");
         _cardSelector.ResolvePendingByIndices(indices);
+        CompletePendingInteraction();
         _syncCtx.Pump();
         WaitForActionExecutor();
 
@@ -1477,6 +1488,7 @@ public class RunSimulator
         {
             Log("Skipping card selection");
             _cardSelector.CancelPending();
+            CompletePendingInteraction();
             _syncCtx.Pump();
             WaitForActionExecutor();
         }
@@ -1605,6 +1617,7 @@ public class RunSimulator
                 }
                 if (_cardSelector.HasPending)
                 {
+                    TrackPendingInteraction(task, $"rest-site option {optionIndex}");
                     WaitForActionExecutor();
                     return DetectDecisionPoint();
                 }
@@ -1659,6 +1672,7 @@ public class RunSimulator
                         }
                         if (_cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null)
                         {
+                            TrackPendingInteraction(task, $"event option {optionIndex}");
                             WaitForActionExecutor();
                             return DetectDecisionPoint();
                         }
@@ -2878,6 +2892,44 @@ public class RunSimulator
     #endregion
 
     #region Helpers
+
+    private void TrackPendingInteraction(Task task, string description)
+    {
+        if (_pendingInteractionTask is { IsCompleted: false })
+            throw new InvalidOperationException(
+                $"Cannot suspend {description}; {_pendingInteractionDescription ?? "another interaction"} is still pending");
+
+        _pendingInteractionTask = task;
+        _pendingInteractionDescription = description;
+    }
+
+    private void CompletePendingInteraction()
+    {
+        var task = _pendingInteractionTask;
+        if (task == null)
+            return;
+
+        var description = _pendingInteractionDescription ?? "interaction";
+        for (var i = 0; i < 500 && !task.IsCompleted; i++)
+        {
+            _syncCtx.Pump();
+            Thread.Sleep(10);
+        }
+
+        if (!task.IsCompleted)
+            throw new TimeoutException(
+                $"Timed out resuming {description} after resolving its selection");
+
+        try
+        {
+            task.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _pendingInteractionTask = null;
+            _pendingInteractionDescription = null;
+        }
+    }
 
     private void WaitForActionExecutor()
     {
