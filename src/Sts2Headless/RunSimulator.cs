@@ -234,10 +234,19 @@ public class RunSimulator
     private Task? _pendingInteractionTask;
     private string? _pendingInteractionDescription;
 
-    public Dictionary<string, object?> StartRun(string character, int ascension = 0, string? seed = null, string lang = "en")
+    public string ObservationMode { get; private set; } = "human";
+
+    public Dictionary<string, object?> StartRun(
+        string character,
+        int ascension = 0,
+        string? seed = null,
+        string lang = "en",
+        string observationMode = "human")
     {
         try
         {
+            if (!TrySetObservationMode(observationMode))
+                return Error("observation_mode must be 'human' or 'authoritative'");
             _loc.Lang = lang;
             EnsureModelDbInitialized();
 
@@ -496,10 +505,15 @@ public class RunSimulator
     }
 
     // ─── Game actions ───
-    public Dictionary<string, object?> LoadSave(string saveJson, string lang = "en")
+    public Dictionary<string, object?> LoadSave(
+        string saveJson,
+        string lang = "en",
+        string observationMode = "human")
     {
         try
         {
+            if (!TrySetObservationMode(observationMode))
+                return Error("observation_mode must be 'human' or 'authoritative'");
             _loc.Lang = lang;
             EnsureModelDbInitialized();
 
@@ -2297,6 +2311,13 @@ public class RunSimulator
             ["amount"] = pw.Amount,
         }).ToList();
 
+        // Humans may inspect which cards are in each combat pile, but the draw
+        // order remains hidden. Sort the human projection by visible card data
+        // so JSON array order cannot leak the engine's private draw order.
+        var drawPile = BuildPileObservation(pcs?.DrawPile?.Cards, hideEngineOrder: true);
+        var discardPile = BuildPileObservation(pcs?.DiscardPile?.Cards, hideEngineOrder: true);
+        var exhaustPile = BuildPileObservation(pcs?.ExhaustPile?.Cards, hideEngineOrder: true);
+
         var result = new Dictionary<string, object?>
         {
             ["type"] = "decision",
@@ -2309,9 +2330,24 @@ public class RunSimulator
             ["enemies"] = enemies,
             ["player"] = PlayerSummary(player),
             ["player_powers"] = playerPowers?.Count > 0 ? playerPowers : null,
-            ["draw_pile_count"] = pcs?.DrawPile?.Cards?.Count ?? 0,
-            ["discard_pile_count"] = pcs?.DiscardPile?.Cards?.Count ?? 0,
+            ["draw_pile_count"] = drawPile.Count,
+            ["discard_pile_count"] = discardPile.Count,
+            ["exhaust_pile_count"] = exhaustPile.Count,
+            ["draw_pile"] = drawPile,
+            ["discard_pile"] = discardPile,
+            ["exhaust_pile"] = exhaustPile,
         };
+
+        if (ObservationMode == "authoritative")
+        {
+            result["authoritative_piles"] = new Dictionary<string, object?>
+            {
+                ["order_semantics"] = "engine_internal",
+                ["draw"] = BuildPileObservation(pcs?.DrawPile?.Cards, hideEngineOrder: false),
+                ["discard"] = BuildPileObservation(pcs?.DiscardPile?.Cards, hideEngineOrder: false),
+                ["exhaust"] = BuildPileObservation(pcs?.ExhaustPile?.Cards, hideEngineOrder: false),
+            };
+        }
 
         // Character-specific mechanics
         try
@@ -2892,6 +2928,92 @@ public class RunSimulator
     #endregion
 
     #region Helpers
+
+    private List<Dictionary<string, object?>> BuildPileObservation(
+        IEnumerable<CardModel>? cards,
+        bool hideEngineOrder)
+    {
+        var source = cards ?? Enumerable.Empty<CardModel>();
+        if (hideEngineOrder)
+            source = source.OrderBy(PileCardSortKey, StringComparer.Ordinal);
+        return source.Select(PileCardInfo).ToList();
+    }
+
+    private static string PileCardSortKey(CardModel card)
+    {
+        var dynamicVars = "";
+        try
+        {
+            dynamicVars = string.Join(
+                ",",
+                card.DynamicVars.Values
+                    .OrderBy(value => value.Name, StringComparer.Ordinal)
+                    .Select(value => $"{value.Name}={value.BaseValue}"));
+        }
+        catch { }
+
+        return string.Join(
+            "\u001f",
+            card.Id.ToString(),
+            card.CurrentUpgradeLevel,
+            card.EnergyCost?.GetResolved() ?? 0,
+            card.CurrentStarCost,
+            card.Enchantment?.Id.ToString() ?? "",
+            card.Affliction?.Id.ToString() ?? "",
+            dynamicVars);
+    }
+
+    private Dictionary<string, object?> PileCardInfo(CardModel card)
+    {
+        var stats = new Dictionary<string, object?>();
+        try
+        {
+            foreach (var dynamicVar in card.DynamicVars.Values)
+                stats[dynamicVar.Name.ToLowerInvariant()] = (int)dynamicVar.BaseValue;
+        }
+        catch { }
+
+        var info = new Dictionary<string, object?>
+        {
+            ["id"] = card.Id.ToString(),
+            ["name"] = _loc.Card(card.Id.Entry),
+            ["type"] = card.Type.ToString(),
+            ["rarity"] = card.Rarity.ToString(),
+            ["upgraded"] = card.IsUpgraded,
+            ["cost"] = card.EnergyCost?.GetResolved() ?? 0,
+            ["star_cost"] = card.CurrentStarCost,
+            ["target_type"] = card.TargetType.ToString(),
+            ["description"] = _loc.Bilingual("cards", card.Id.Entry + ".description"),
+            ["stats"] = stats.Count > 0 ? stats : null,
+        };
+
+        var keywords = card.Keywords?
+            .Where(keyword => keyword != CardKeyword.None)
+            .Select(keyword => keyword.ToString())
+            .ToList();
+        if (keywords?.Count > 0)
+            info["keywords"] = keywords;
+        if (card.Enchantment != null)
+        {
+            info["enchantment"] = card.Enchantment.Id.ToString();
+            try { info["enchantment_amount"] = card.Enchantment.Amount; } catch { }
+        }
+        if (card.Affliction != null)
+        {
+            info["affliction"] = card.Affliction.Id.ToString();
+            try { info["affliction_amount"] = card.Affliction.Amount; } catch { }
+        }
+        return info;
+    }
+
+    private bool TrySetObservationMode(string mode)
+    {
+        var normalized = mode.Trim().ToLowerInvariant();
+        if (normalized is not ("human" or "authoritative"))
+            return false;
+        ObservationMode = normalized;
+        return true;
+    }
 
     private void TrackPendingInteraction(Task task, string description)
     {

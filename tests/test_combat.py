@@ -1,4 +1,6 @@
 """Tests for combat scenarios."""
+import re
+
 import pytest
 
 
@@ -31,6 +33,37 @@ class TestCombatStructure:
             assert e["hp"] > 0
             assert e["max_hp"] > 0
             assert "block" in e
+
+    def test_human_observation_exposes_pile_contents_without_private_order(self, game):
+        state = game.start(seed="human-piles", observation_mode="human")
+        game.skip_neow(state)
+        state = game.enter_room("combat", encounter="SHRINKER_BEETLE_WEAK")
+
+        assert state["observation_schema"] == "sts2-cli.observation.v1"
+        assert state["observation_mode"] == "human"
+        assert re.fullmatch(r"sha256:[0-9a-f]{64}", state["observation_checksum"])
+        assert len(state["draw_pile"]) == state["draw_pile_count"]
+        assert len(state["discard_pile"]) == state["discard_pile_count"]
+        assert len(state["exhaust_pile"]) == state["exhaust_pile_count"]
+        assert "authoritative_piles" not in state
+        for pile_name in ("draw_pile", "discard_pile", "exhaust_pile"):
+            for card in state[pile_name]:
+                assert {"id", "name", "type", "upgraded", "cost"} <= card.keys()
+
+    def test_authoritative_observation_adds_engine_pile_order(self, game):
+        state = game.start(seed="authoritative-piles",
+                           observation_mode="authoritative")
+        game.skip_neow(state)
+        state = game.enter_room("combat", encounter="SHRINKER_BEETLE_WEAK")
+
+        assert state["observation_mode"] == "authoritative"
+        assert state["authoritative_piles"]["order_semantics"] == "engine_internal"
+        assert len(state["authoritative_piles"]["draw"]) == state["draw_pile_count"]
+
+    def test_rejects_unknown_observation_mode(self, game):
+        state = game.start(seed="bad-mode", observation_mode="clairvoyant")
+        assert state["type"] == "error"
+        assert "observation_mode" in state["message"]
 
 
 class TestPlayCards:

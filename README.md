@@ -87,6 +87,12 @@ dotnet run --project src/Sts2Headless/Sts2Headless.csproj
 
 Each command returns a JSON decision point (`map_select` / `combat_play` / `card_reward` / `rest_site` / `event_choice` / `shop` / `game_over`). All names are in English.
 
+Decision responses use the versioned `sts2-cli.observation.v1` schema and
+include a canonical SHA-256 checksum for deterministic replay validation.
+`observation_mode` defaults to `human`; pass `authoritative` to additionally
+expose engine-internal combat-pile order. See
+[`docs/observation_protocol.md`](docs/observation_protocol.md).
+
 ## Game Logs
 
 Every run is automatically logged to `logs/` as a JSONL file (one JSON per line), recording each game state and action with timestamps. Logs older than 7 days are cleaned up automatically.

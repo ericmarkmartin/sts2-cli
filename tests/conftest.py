@@ -43,9 +43,13 @@ class Game:
         self.proc.stdin.flush()
         return self._read()
 
-    def start(self, character="Ironclad", seed="test", ascension=0, lang="en"):
-        return self.send({"cmd": "start_run", "character": character,
-                          "seed": seed, "ascension": ascension, "lang": lang})
+    def start(self, character="Ironclad", seed="test", ascension=0, lang="en",
+              observation_mode=None):
+        command = {"cmd": "start_run", "character": character,
+                   "seed": seed, "ascension": ascension, "lang": lang}
+        if observation_mode is not None:
+            command["observation_mode"] = observation_mode
+        return self.send(command)
 
     def act(self, action, **args):
         cmd = {"cmd": "action", "action": action}

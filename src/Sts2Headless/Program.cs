@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -98,6 +99,7 @@ class Program
 
             if (result != null)
             {
+                AddObservationMetadata(result, sim.ObservationMode);
                 WriteLine(result);
                 if (result.TryGetValue("type", out var resultTypeObj) &&
                     string.Equals(resultTypeObj as string, "quit_result", StringComparison.Ordinal))
@@ -118,7 +120,10 @@ class Program
                     cmd.TryGetProperty("character", out var ch) ? ch.GetString() ?? "Ironclad" : "Ironclad",
                     cmd.TryGetProperty("ascension", out var asc) ? asc.GetInt32() : 0,
                     cmd.TryGetProperty("seed", out var s) ? s.GetString() : null,
-                    cmd.TryGetProperty("lang", out var lang) ? lang.GetString() ?? "en" : "en"
+                    cmd.TryGetProperty("lang", out var lang) ? lang.GetString() ?? "en" : "en",
+                    cmd.TryGetProperty("observation_mode", out var observationMode)
+                        ? observationMode.GetString() ?? "human"
+                        : "human"
                 );
 
             case "action":
@@ -156,7 +161,10 @@ class Program
                 if (saveJson == null)
                     return new Dictionary<string, object?> { ["type"] = "error", ["message"] = "Provide 'path' or 'json' for load_save" };
                 var loadLang = cmd.TryGetProperty("lang", out var le) ? (le.GetString() ?? "en") : "en";
-                return sim.LoadSave(saveJson, loadLang);
+                var loadObservationMode = cmd.TryGetProperty("observation_mode", out var ome)
+                    ? ome.GetString() ?? "human"
+                    : "human";
+                return sim.LoadSave(saveJson, loadLang, loadObservationMode);
             }
             case "get_map":
                 return sim.GetFullMap();
@@ -234,5 +242,58 @@ class Program
     {
         Console.Out.WriteLine(JsonSerializer.Serialize(data, JsonOpts));
         Console.Out.Flush();
+    }
+
+    private static void AddObservationMetadata(
+        Dictionary<string, object?> data,
+        string observationMode)
+    {
+        if (!data.TryGetValue("type", out var typeValue) ||
+            typeValue is not string type ||
+            (type != "decision" && type != "map"))
+        {
+            return;
+        }
+
+        data["observation_schema"] = "sts2-cli.observation.v1";
+        data["observation_mode"] = observationMode;
+        data["observation_checksum"] = "sha256:" + ComputeCanonicalSha256(data);
+    }
+
+    private static string ComputeCanonicalSha256(Dictionary<string, object?> data)
+    {
+        var element = JsonSerializer.SerializeToElement(data, JsonOpts);
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            WriteCanonicalJson(writer, element);
+        }
+        return Convert.ToHexString(SHA256.HashData(stream.ToArray())).ToLowerInvariant();
+    }
+
+    private static void WriteCanonicalJson(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var property in element.EnumerateObject()
+                             .OrderBy(property => property.Name, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(property.Name);
+                    WriteCanonicalJson(writer, property.Value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                    WriteCanonicalJson(writer, item);
+                writer.WriteEndArray();
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
+        }
     }
 }
