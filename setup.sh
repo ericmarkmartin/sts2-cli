@@ -13,7 +13,7 @@ set -euo pipefail
 
 # ── Locate game directory ──
 
-GAME_DIR="$1"
+GAME_DIR="${1:-${STS2_GAME_DATA_DIR:-${STS2_GAME_DIR:-}}}"
 
 if [ -z "$GAME_DIR" ]; then
     # Auto-detect based on platform
@@ -85,8 +85,9 @@ for dll in "${DLLS[@]}"; do
     fi
 done
 
-# Back up original sts2.dll
-if [ -f "lib/sts2.dll" ] && [ ! -f "lib/sts2.dll.original" ]; then
+# Preserve the exact unpatched DLL used by this setup. Always refresh it when
+# setup copies a new game build so provenance never points at a stale version.
+if [ -f "lib/sts2.dll" ]; then
     cp "lib/sts2.dll" "lib/sts2.dll.original"
     echo "  ✓ Backed up sts2.dll.original"
 fi
@@ -220,6 +221,7 @@ rm -rf "$PATCH_DIR"
 echo ""
 echo "🏗️ Building..."
 $DOTNET build src/Sts2Headless/Sts2Headless.csproj 2>&1 | tail -5
+./scripts/verify_game_libs.sh
 
 echo ""
 echo "✅ Setup complete!"

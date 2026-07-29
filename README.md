@@ -24,6 +24,23 @@ cd sts2-cli
 
 Or just run `python3 python/play.py` — it auto-detects and sets up on first run.
 
+### Nix / NixOS
+
+The included flake provides .NET 9, Python, and pytest:
+
+```bash
+nix develop
+./setup.sh /path/to/game/data
+pytest -q
+```
+
+`setup.sh` also accepts `STS2_GAME_DATA_DIR` (or the legacy
+`STS2_GAME_DIR`) instead of a positional path. The setup copies the required
+game DLLs into the ignored `lib/` directory, preserves the unpatched
+`sts2.dll.original`, and prints SHA-256 hashes for both the original and
+headless-patched DLL. Steam is a convenient source for licensed game files; it
+is not launched by the standalone simulator.
+
 ## Play
 
 ```bash
