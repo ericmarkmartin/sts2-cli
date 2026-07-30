@@ -241,25 +241,73 @@ public class RunSimulator
         int ascension = 0,
         string? seed = null,
         string lang = "en",
-        string observationMode = "human")
+        string observationMode = "human",
+        IReadOnlyList<string>? unlockedEpochIds = null,
+        IReadOnlyList<string>? encounterIdsSeen = null,
+        int? numberOfRuns = null)
     {
         try
         {
             if (!TrySetObservationMode(observationMode))
                 return Error("observation_mode must be 'human' or 'authoritative'");
+            if (numberOfRuns is < 0)
+                return Error("number_of_runs must be nonnegative");
             _loc.Lang = lang;
             EnsureModelDbInitialized();
 
-            var player = CreatePlayer(character);
+            UnlockState unlockState;
+            if (unlockedEpochIds != null ||
+                encounterIdsSeen != null ||
+                numberOfRuns != null)
+            {
+                if (unlockedEpochIds == null ||
+                    encounterIdsSeen == null ||
+                    numberOfRuns == null)
+                {
+                    return Error(
+                        "unlocked_epoch_ids, encounter_ids_seen, and "
+                        + "number_of_runs must be provided together");
+                }
+                var encountersSeen = new List<ModelId>();
+                foreach (var encounterId in encounterIdsSeen)
+                {
+                    const string prefix = "ENCOUNTER.";
+                    var localId = encounterId.StartsWith(
+                        prefix,
+                        StringComparison.OrdinalIgnoreCase)
+                        ? encounterId[prefix.Length..]
+                        : encounterId;
+                    var model = ModelDb.GetByIdOrNull<AbstractModel>(
+                        new ModelId("ENCOUNTER", localId));
+                    if (model is EncounterModel encounter)
+                        encountersSeen.Add(encounter.Id);
+                }
+                unlockState = new UnlockState(
+                    unlockedEpochIds,
+                    encountersSeen,
+                    numberOfRuns.Value);
+            }
+            else
+            {
+                unlockState = UnlockState.all;
+            }
+
+            var player = CreatePlayer(character, unlockState);
             if (player == null)
                 return Error($"Unknown character: {character}");
 
             var seedStr = seed ?? "headless_" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             Log($"Creating RunState with seed={seedStr}");
 
-            // Use CreateForTest which properly handles mutable copies internally
-            _runState = RunState.CreateForTest(
+            // Construct the same seeded run state as standard single-player.
+            // SetUpTest below still suppresses presentation and persistence.
+            _runState = RunState.CreateForNewRun(
                 players: new[] { player },
+                acts: ActModel.GetDefaultList()
+                    .Select(act => act.ToMutable())
+                    .ToList(),
+                modifiers: Array.Empty<ModifierModel>(),
+                gameMode: GameMode.Standard,
                 ascensionLevel: ascension,
                 seed: seedStr
             );
@@ -271,6 +319,11 @@ public class RunSimulator
 
             // Force Neow event (blessing selection at start)
             _runState.ExtraFields.StartedWithNeow = true;
+
+            // TestMode normally disables the discovery-order adjustments used by
+            // standard single-player runs. Force them back on so a headless run
+            // consumes the same seeded encounter queue as the game client.
+            RunManager.Instance.ForceDiscoveryOrderModifications = true;
 
             // Generate rooms for all acts
             RunManager.Instance.GenerateRooms();
@@ -3343,15 +3396,17 @@ public class RunSimulator
         }
     }
 
-    private Player? CreatePlayer(string characterName)
+    private Player? CreatePlayer(
+        string characterName,
+        UnlockState unlockState)
     {
         return characterName.ToLowerInvariant() switch
         {
-            "ironclad" => Player.CreateForNewRun<Ironclad>(UnlockState.all, 1uL),
-            "silent" => Player.CreateForNewRun<Silent>(UnlockState.all, 1uL),
-            "defect" => Player.CreateForNewRun<Defect>(UnlockState.all, 1uL),
-            "regent" => Player.CreateForNewRun<Regent>(UnlockState.all, 1uL),
-            "necrobinder" => Player.CreateForNewRun<Necrobinder>(UnlockState.all, 1uL),
+            "ironclad" => Player.CreateForNewRun<Ironclad>(unlockState, 1uL),
+            "silent" => Player.CreateForNewRun<Silent>(unlockState, 1uL),
+            "defect" => Player.CreateForNewRun<Defect>(unlockState, 1uL),
+            "regent" => Player.CreateForNewRun<Regent>(unlockState, 1uL),
+            "necrobinder" => Player.CreateForNewRun<Necrobinder>(unlockState, 1uL),
             _ => null
         };
     }

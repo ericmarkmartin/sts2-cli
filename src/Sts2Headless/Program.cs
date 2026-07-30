@@ -123,7 +123,12 @@ class Program
                     cmd.TryGetProperty("lang", out var lang) ? lang.GetString() ?? "en" : "en",
                     cmd.TryGetProperty("observation_mode", out var observationMode)
                         ? observationMode.GetString() ?? "human"
-                        : "human"
+                        : "human",
+                    ReadStringArray(cmd, "unlocked_epoch_ids"),
+                    ReadStringArray(cmd, "encounter_ids_seen"),
+                    cmd.TryGetProperty("number_of_runs", out var numberOfRuns)
+                        ? numberOfRuns.GetInt32()
+                        : null
                 );
 
             case "action":
@@ -236,6 +241,20 @@ class Program
             default:
                 return new Dictionary<string, object?> { ["type"] = "error", ["message"] = $"Unknown command: {cmdType}" };
         }
+    }
+
+    private static IReadOnlyList<string>? ReadStringArray(
+        JsonElement command,
+        string propertyName)
+    {
+        if (!command.TryGetProperty(propertyName, out var value))
+            return null;
+        if (value.ValueKind != JsonValueKind.Array)
+            throw new JsonException($"{propertyName} must be an array");
+        return value.EnumerateArray()
+            .Select(item => item.GetString()
+                ?? throw new JsonException($"{propertyName} must contain strings"))
+            .ToArray();
     }
 
     static void WriteLine(Dictionary<string, object?> data)
